@@ -132,6 +132,7 @@ struct LiveCameraView: View {
     @State private var stream: LiveStream?
     @State private var hasEvents = false
     @State private var showFullScreen = false
+    @State private var feed: EventFeed?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -147,18 +148,25 @@ struct LiveCameraView: View {
             }
             ScrollView {
                 // Only shown when this camera has events (detection may be turned off).
-                if hasEvents {
+                if hasEvents, let feed {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Recent Events").font(.headline)
-                        EventList(camera: name, limit: 20, embedded: true)
+                        EventList(feed: feed)
                     }
                     .padding()
                 }
             }
+            .refreshable {
+                hasEvents = (try? await client.anyEvents(camera: name)) ?? hasEvents
+                await feed?.reload(using: client)
+            }
         }
         .navigationTitle(name.prettyName)
         .navigationBarTitleDisplayMode(.inline)
-        .task { hasEvents = (try? await client.anyEvents(camera: name)) ?? false }
+        .task {
+            if feed == nil { feed = EventFeed(camera: name, limit: 20, pages: false) }
+            hasEvents = (try? await client.anyEvents(camera: name)) ?? false
+        }
         .onAppear {
             if stream == nil { stream = LiveStream(camera: name, client: client) }
             stream?.start()
@@ -186,10 +194,6 @@ struct LiveCameraView: View {
         LiveVideoView(stream: stream)
             .pinchToZoom()
             .aspectRatio(aspectRatio, contentMode: .fit)
-            // The badge sits on the video itself, even when it's narrower than the screen.
-            .overlay(alignment: .topLeading) {
-                LiveBadge(isOffline: client.isOffline(name), isStreaming: stream.isStreaming).padding(10)
-            }
             .frame(maxWidth: .infinity)
     }
 }

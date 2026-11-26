@@ -10,11 +10,9 @@ struct EventsView: View {
         NavigationStack {
             Group {
                 if client.settings.isConfigured {
-                    ScrollView {
-                        EventList(camera: camera, label: label, limit: 50, embedded: false)
-                            .id("\(camera ?? "*")|\(label ?? "*")|\(client.settings.serverURL)")
-                            .padding()
-                    }
+                    // A new list (and feed) whenever the filters or server change.
+                    AllEventsList(camera: camera, label: label)
+                        .id("\(camera ?? "*")|\(label ?? "*")|\(client.settings.serverURL)")
                 } else {
                     ContentUnavailableView("No Server", systemImage: "server.rack",
                                            description: Text("Add your Frigate server in Settings."))
@@ -55,44 +53,46 @@ struct EventsView: View {
     }
 }
 
-/// A paged list of events. Used by the Events tab and under each live camera.
-struct EventList: View {
+/// The Events tab's list. Pull down to reload.
+private struct AllEventsList: View {
     @Environment(FrigateClient.self) private var client
-    var camera: String? = nil
-    var label: String? = nil
-    var limit = 50
-    /// When embedded, don't page and don't add pull-to-refresh.
-    var embedded = false
+    @State private var feed: EventFeed
 
-    @State private var events: [FrigateEvent] = []
-    @State private var loaded = false
-    @State private var canLoadMore = true
-    @State private var error: String?
-
-    var body: some View {
-        LazyVStack(spacing: 10) {
-            if let error, events.isEmpty {
-                Text(error).foregroundStyle(.secondary).padding()
-                Button("Try Again") { Task { await reload() } }
-            } else if loaded && events.isEmpty {
-                Text("No events").foregroundStyle(.secondary).padding()
-            }
-            ForEach(events) { event in
-                NavigationLink(value: event) {
-                    EventRow(event: event, showCamera: camera == nil)
-                }
-                .buttonStyle(.plain)
-                .onAppear {
-                    if !embedded, event.id == events.last?.id { Task { await loadMore() } }
-                }
-            }
-            if !loaded { ProgressView().padding() }
-        }
-        .task { if !loaded { await reload() } }
-        .refreshable { await reload() }
+    init(camera: String?, label: String?) {
+        _feed = State(initialValue: EventFeed(camera: camera, label: label, limit: 50))
     }
 
-    private func reload() async {
+    var body: some View {
+        ScrollView {
+            EventList(feed: feed).padding()
+        }
+        .refreshable { await feed.reload(using: client) }
+    }
+}
+
+/// Loads a list of events, a page at a time. The screen showing it owns it,
+/// so pulling down on that screen's scroll view can reload it.
+@MainActor @Observable
+final class EventFeed {
+    let camera: String?
+    let label: String?
+    let limit: Int
+    /// Loads older pages as you scroll to the end.
+    let pages: Bool
+
+    private(set) var events: [FrigateEvent] = []
+    private(set) var loaded = false
+    private(set) var error: String?
+    @ObservationIgnored private var canLoadMore = true
+
+    init(camera: String? = nil, label: String? = nil, limit: Int = 50, pages: Bool = true) {
+        self.camera = camera
+        self.label = label
+        self.limit = limit
+        self.pages = pages
+    }
+
+    func reload(using client: FrigateClient) async {
         do {
             let page = try await client.events(camera: camera, label: label, limit: limit)
             events = page
@@ -106,14 +106,43 @@ struct EventList: View {
         loaded = true
     }
 
-    private func loadMore() async {
-        guard canLoadMore, let last = events.last else { return }
+    func loadMore(using client: FrigateClient) async {
+        guard pages, canLoadMore, let last = events.last else { return }
         canLoadMore = false
         if let page = try? await client.events(camera: camera, label: label, before: last.startTime, limit: limit) {
             let known = Set(events.map(\.id))
             events += page.filter { !known.contains($0.id) }
             canLoadMore = page.count == limit
         }
+    }
+}
+
+/// The rows of an `EventFeed`. Used by the Events tab and under each live camera;
+/// put `.refreshable { await feed.reload(using: client) }` on the scroll view around it.
+struct EventList: View {
+    @Environment(FrigateClient.self) private var client
+    let feed: EventFeed
+
+    var body: some View {
+        LazyVStack(spacing: 10) {
+            if let error = feed.error, feed.events.isEmpty {
+                Text(error).foregroundStyle(.secondary).padding()
+                Button("Try Again") { Task { await feed.reload(using: client) } }
+            } else if feed.loaded && feed.events.isEmpty {
+                Text("No events").foregroundStyle(.secondary).padding()
+            }
+            ForEach(feed.events) { event in
+                NavigationLink(value: event) {
+                    EventRow(event: event, showCamera: feed.camera == nil)
+                }
+                .buttonStyle(.plain)
+                .onAppear {
+                    if event.id == feed.events.last?.id { Task { await feed.loadMore(using: client) } }
+                }
+            }
+            if !feed.loaded { ProgressView().padding() }
+        }
+        .task { if !feed.loaded { await feed.reload(using: client) } }
     }
 }
 
@@ -130,9 +159,9 @@ struct EventRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
 
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Image(systemName: LabelIcon.symbol(for: event.label))
-                    Text(event.label.prettyName).font(.headline)
+                HStack(spacing: 5) {
+                    Image(systemName: LabelIcon.symbol(for: event.label)).font(.caption)
+                    Text(event.label.prettyName).font(.subheadline.weight(.semibold))
                     if let score = event.score {
                         Text(score, format: .percent.precision(.fractionLength(0)))
                             .font(.caption).foregroundStyle(.secondary)

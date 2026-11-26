@@ -36,7 +36,7 @@ struct EventTypesView: View {
             } header: {
                 Text("Objects")
             } footer: {
-                Text("Only the types turned on appear on the timeline and in its event list.")
+                Text("Only the types turned on appear on the timeline. Event lists always show every type.")
             }
 
             Section {

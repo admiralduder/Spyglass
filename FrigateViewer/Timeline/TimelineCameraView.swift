@@ -106,8 +106,9 @@ private struct VideoArea: View {
     let model: TimelineModel
     let stream: LiveStream?
     let aspectRatio: CGFloat
-    /// Shows the full-screen button when set.
+    /// Shows the full-screen button when set; nil when already full screen.
     var onFullScreen: (() -> Void)?
+    private var isFullScreen: Bool { onFullScreen == nil }
 
     var body: some View {
         ZStack {
@@ -116,7 +117,8 @@ private struct VideoArea: View {
         }
         .aspectRatio(aspectRatio, contentMode: .fit)
         // Badges sit on the video itself, even when it's narrower than the screen.
-        .overlay(alignment: .topLeading) { badge.padding(10) }
+        // Full screen has its close button at the upper left, so they go upper right there.
+        .overlay(alignment: isFullScreen ? .topTrailing : .topLeading) { badge.padding(10) }
         .overlay(alignment: .bottomTrailing) {
             if let onFullScreen { FullScreenButton(action: onFullScreen).padding(10) }
         }
@@ -171,15 +173,9 @@ private struct VideoArea: View {
     @ViewBuilder private var badge: some View {
         if model.mode == .live && client.isOffline(model.camera) {
             LiveBadge(isOffline: true)
-        } else if model.mode == .live {
-            // Red only while video is actually streaming; gray while connecting or stalled.
-            let isRed = !model.isLivePaused && stream?.isStreaming == true
-            Label(model.isLivePaused ? "PAUSED" : "LIVE",
-                  systemImage: model.isLivePaused ? "pause.fill" : "dot.radiowaves.left.and.right")
-                .font(.caption.bold())
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(isRed ? Color.red : Color.black.opacity(0.55), in: Capsule())
-                .foregroundStyle(.white)
+        } else if model.mode == .live || isFullScreen {
+            // The controls bar shows LIVE, and in full screen the time too.
+            EmptyView()
         } else {
             Text(Date(timeIntervalSince1970: model.centerTime), format: .dateTime.hour().minute().second())
                 .font(.caption.bold().monospacedDigit())
@@ -233,10 +229,18 @@ private struct ControlBar: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Text(Date(timeIntervalSince1970: model.centerTime), format: .dateTime.hour().minute().second())
-                .font(.headline.monospacedDigit())
-                .lineLimit(1)
-                .fixedSize()
+            VStack(alignment: .leading, spacing: 0) {
+                Text(TimelineFormat.dayLabel(model.centerTime))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Text(Date(timeIntervalSince1970: model.centerTime), format: .dateTime.hour().minute().second())
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+            }
+            .lineLimit(1)
+            .fixedSize()
+            // Takes no height in the row, so the buttons alone set the bar's height;
+            // the two lines sit centered on them.
+            .frame(height: 0)
             Spacer(minLength: 0)
 
             Button { model.skip(by: -10) } label: { Image(systemName: "gobackward.10") }
@@ -454,8 +458,13 @@ private struct DayEventList: View {
             if model.eventsDay != model.currentDay {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.dayEvents.isEmpty {
-                ContentUnavailableView("No Events", systemImage: "list.bullet",
-                                       description: Text("Nothing was detected on this day."))
+                // In a scroll view so pulling down can check again.
+                ScrollView {
+                    ContentUnavailableView("No Events", systemImage: "list.bullet",
+                                           description: Text("Nothing was detected on this day."))
+                        .containerRelativeFrame(.vertical)
+                }
+                .refreshable { await model.loadEvents(day: model.currentDay) }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
@@ -472,6 +481,7 @@ private struct DayEventList: View {
                         }
                     }
                 }
+                .refreshable { await model.loadEvents(day: model.currentDay) }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -501,8 +511,12 @@ private struct DayEventRow: View {
                 .background(Color.secondary.opacity(0.15))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 3) {
-                Label(event.label.prettyName, systemImage: LabelIcon.symbol(for: event.label))
-                    .font(.headline)
+                Label {
+                    Text(event.label.prettyName).font(.subheadline.weight(.semibold))
+                } icon: {
+                    Image(systemName: LabelIcon.symbol(for: event.label)).font(.caption)
+                }
+                .labelStyle(.titleAndIcon)
                 Text(event.startDate, format: .dateTime.hour().minute().second())
                     .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                 Text(durationText)
@@ -642,7 +656,8 @@ private struct TimelineStrip: View {
     private static let maxLanes = 4
     private static let thumbnailSize = CGSize(width: 96, height: 54)
 
-    /// Lays out the events in view. Overlapping events go side by side in lanes;
+    /// Lays out the events in view. Overlapping events of the same type share a lane and
+    /// draw over each other; different types go side by side;
     /// pictures are shown where they don't overlap each other.
     private func eventMarks(_ events: [FrigateEvent], size: CGSize, center: Double, spp: Double,
                             now: Double) -> [EventMark] {
@@ -652,18 +667,25 @@ private struct TimelineStrip: View {
         let tBottom = center - (Double(size.height) - top) * spp
         let minHeight: CGFloat = 8
 
-        // Oldest first, so each event takes the first lane that's free by then.
-        var laneEnds: [Double] = []
+        // Oldest first. An event of the same type as one still going draws over it
+        // in the same lane; otherwise it takes the first lane that's free by then.
+        var lanes: [(end: Double, label: String)] = []
         var marks: [EventMark] = []
         for event in events.sorted(by: { $0.startTime < $1.startTime }) {
             let end = max(event.endTime ?? now, event.startTime + Double(minHeight + 4) * spp)
             let lane: Int
-            if let free = laneEnds.firstIndex(where: { $0 < event.startTime }) {
+            if let same = lanes.firstIndex(where: { $0.label == event.label && $0.end >= event.startTime }) {
+                lane = same
+                lanes[same].end = max(lanes[same].end, end)
+            } else if let free = lanes.firstIndex(where: { $0.end < event.startTime }) {
                 lane = free
-                laneEnds[free] = end
+                lanes[free] = (end, event.label)
+            } else if lanes.count < Self.maxLanes {
+                lane = lanes.count
+                lanes.append((end, event.label))
             } else {
-                lane = min(laneEnds.count, Self.maxLanes - 1)
-                if laneEnds.count < Self.maxLanes { laneEnds.append(end) } else { laneEnds[lane] = max(laneEnds[lane], end) }
+                lane = Self.maxLanes - 1
+                lanes[lane] = (max(lanes[lane].end, end), event.label)
             }
             guard end > tBottom, event.startTime < tTop else { continue }
             let y1 = y(min(event.endTime ?? now, now)), y2 = y(event.startTime)
@@ -705,7 +727,8 @@ private struct TimelineStrip: View {
         if let hit = marks.first(where: { $0.thumbnail?.contains(point) == true }) { return hit.event }
         return marks
             .filter { $0.bar.insetBy(dx: -8, dy: -8).contains(point) }
-            .min { abs($0.bar.midX - point.x) < abs($1.bar.midX - point.x) }?
+            // Nearest lane; where bars overlap in one lane, the shortest one.
+            .min { (abs($0.bar.midX - point.x), $0.bar.height) < (abs($1.bar.midX - point.x), $1.bar.height) }?
             .event
     }
 

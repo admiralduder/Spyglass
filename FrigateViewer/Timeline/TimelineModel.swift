@@ -340,11 +340,12 @@ final class TimelineModel {
 
     /// The local day under the playhead.
     var currentDay: Date { Calendar.current.startOfDay(for: Date(timeIntervalSince1970: centerTime)) }
-    /// Events for the day under the playhead.
-    var dayEvents: [FrigateEvent] { shown(eventsByDay[currentDay] ?? []) }
+    /// Events for the day under the playhead. The event list shows all of them;
+    /// the Event Types setting only filters the timeline.
+    var dayEvents: [FrigateEvent] { eventsByDay[currentDay] ?? [] }
     /// The day under the playhead, once its events have loaded.
     var eventsDay: Date? { eventsByDay[currentDay] != nil ? currentDay : nil }
-    /// Every loaded event, for drawing on the timeline.
+    /// Every loaded event of the types turned on in Settings, for drawing on the timeline.
     var loadedEvents: [FrigateEvent] { shown(eventsByDay.values.flatMap { $0 }) }
 
     /// Leaves out the event types turned off in Settings.

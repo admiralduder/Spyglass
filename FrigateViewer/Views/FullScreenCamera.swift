@@ -25,15 +25,15 @@ struct FullScreenCamera<Content: View, Controls: View>: View {
             if showsControls {
                 VStack(spacing: 0) {
                     HStack {
-                        Spacer()
                         Button { dismiss() } label: {
-                            Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            Image(systemName: "xmark")
                                 .font(.body.weight(.semibold))
                                 .frame(width: 40, height: 40)
                                 .background(.black.opacity(0.55), in: Circle())
                                 .foregroundStyle(.white)
                         }
-                        .accessibilityLabel("Exit Full Screen")
+                        .accessibilityLabel("Close")
+                        Spacer()
                     }
                     Spacer()
                     controls()
