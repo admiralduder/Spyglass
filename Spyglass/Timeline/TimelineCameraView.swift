@@ -1,7 +1,8 @@
 import AVFoundation
 import SwiftUI
 
-/// Camera screen for cameras that record: video on top, a vertical timeline below.
+/// Camera screen for cameras that record: video on top, a vertical timeline below
+/// (beside the video on a wide screen).
 /// Drag the timeline to scrub (newest at the top), pinch to zoom, tap Live to return.
 struct TimelineCameraView: View {
     @Environment(FrigateClient.self) private var client
@@ -11,7 +12,8 @@ struct TimelineCameraView: View {
     @State private var model: TimelineModel?
     @State private var showDatePicker = false
     @State private var showFullScreen = false
-    @State private var showFullScreenDatePicker = false
+    /// Full screen shows the scrubber once a recording plays, and keeps it until closed.
+    @State private var showsScrubber = false
     @State private var stream: LiveStream?
     /// Whether this screen (or its full-screen view) is showing.
     @State private var isOnScreen = false
@@ -20,44 +22,57 @@ struct TimelineCameraView: View {
     @State private var hasEvents = false
     @AppStorage("showsEventList") private var showsEventList = false
 
+    /// Live video streaming, or a recording playing.
+    private var isVideoPlaying: Bool {
+        guard let model else { return false }
+        switch model.mode {
+        case .live: return !model.isLivePaused && stream?.state == .playing
+        case .playback: return model.isPlaying
+        case .scrubbing: return false
+        }
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
+        Group {
             if let model {
-                VideoArea(model: model, stream: stream, aspectRatio: aspectRatio) { showFullScreen = true }
-                ControlBar(model: model, stream: stream, showDatePicker: $showDatePicker)
-                    // A darker frosted panel between the video and the timeline.
-                    .glassCard(cornerRadius: 22, tint: Color(.systemGray3).opacity(0.35))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                if hasEvents {
-                    DayHeader(model: model, showsList: $showsEventList)
-                    Divider()
-                }
-                if hasEvents && showsEventList {
-                    DayEventList(model: model)
-                } else {
-                    TimelineStrip(model: model)
+                // Beside the video on a wide screen, like the iPhone Duo open.
+                VideoLayout {
+                    VideoArea(model: model, stream: stream, aspectRatio: aspectRatio) { showFullScreen = true }
+                    ControlBar(model: model, stream: stream, showDatePicker: $showDatePicker)
+                        // A darker frosted panel between the video and the timeline.
+                        .glassCard(cornerRadius: 22, tint: .barTint)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                } rest: {
+                    if hasEvents {
+                        DayHeader(model: model, showsList: $showsEventList)
+                        Divider()
+                    }
+                    if hasEvents && showsEventList {
+                        DayEventList(model: model)
+                    } else {
+                        TimelineStrip(model: model)
+                    }
                 }
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .appBackground()
         .navigationTitle(name.prettyName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .sheet(isPresented: $showDatePicker) {
             if let model { JumpToDateSheet(model: model) }
         }
+        .fullScreenOnLandscape($showFullScreen, isEnabled: model != nil)
         .fullScreenCover(isPresented: $showFullScreen) {
             if let model {
                 FullScreenCamera {
                     VideoArea(model: model, stream: stream, aspectRatio: aspectRatio, onFullScreen: nil)
                 } controls: {
-                    ControlBar(model: model, stream: stream, showDatePicker: $showFullScreenDatePicker)
-                        .glassCard(cornerRadius: 22)
-                        .frame(maxWidth: 560)
+                    FullScreenBar(model: model, stream: stream, showsScrubber: showsScrubber)
                 }
-                .sheet(isPresented: $showFullScreenDatePicker) { JumpToDateSheet(model: model) }
             }
         }
         .task {
@@ -70,6 +85,7 @@ struct TimelineCameraView: View {
             await m.start()
             hasEvents = (try? await checkEvents) ?? false
         }
+        .keepsScreenOn(isVideoPlaying)
         .onAppear { isOnScreen = true; syncLive() }
         // Full screen covers this view; only stop when actually leaving the camera.
         .onDisappear {
@@ -79,7 +95,16 @@ struct TimelineCameraView: View {
             model?.stop()
         }
         // Live video streams only while watching live, not recordings.
-        .onChange(of: model?.mode) { syncLive() }
+        .onChange(of: model?.mode) { _, mode in
+            syncLive()
+            // Watching a recording (including skipping back from live) brings up the scrubber.
+            if showFullScreen, let mode, mode != .live {
+                withAnimation(.easeInOut(duration: 0.2)) { showsScrubber = true }
+            }
+        }
+        .onChange(of: showFullScreen) { _, shown in
+            showsScrubber = shown && model?.mode != .live
+        }
         .onChange(of: model?.isLivePaused) { syncLive() }
         .onChange(of: model?.isMuted) { stream?.setMuted(model?.isMuted ?? true) }
         .onChange(of: client.isOffline(name)) { _, offline in
@@ -109,13 +134,10 @@ private struct VideoArea: View {
     /// Shows the full-screen button when set; nil when already full screen.
     var onFullScreen: (() -> Void)?
     private var isFullScreen: Bool { onFullScreen == nil }
+    @State private var zoom = ZoomModel()
 
     var body: some View {
-        ZStack {
-            Color.black
-            Group { media }.pinchToZoom()
-        }
-        .aspectRatio(aspectRatio, contentMode: .fit)
+        framedVideo
         // Badges sit on the video itself, even when it's narrower than the screen.
         // Full screen has its close button at the upper left, so they go upper right there.
         .overlay(alignment: isFullScreen ? .topTrailing : .topLeading) { badge.padding(10) }
@@ -123,6 +145,27 @@ private struct VideoArea: View {
             if let onFullScreen { FullScreenButton(action: onFullScreen).padding(10) }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    /// On the camera screen the video is 16:9, cropped to fill; drag it to see the
+    /// cropped parts. Full screen shows the whole picture in the camera's own shape.
+    @ViewBuilder private var framedVideo: some View {
+        if isFullScreen {
+            ZStack {
+                Color.black
+                Group { media }.pinchToZoom()
+            }
+            .aspectRatio(aspectRatio, contentMode: .fit)
+        } else {
+            Color.black
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .overlay {
+                    Group { media }
+                        .aspectRatio(aspectRatio, contentMode: .fill)
+                        .pinchToZoom()
+                }
+                .zoomViewport(zoom)
+        }
     }
 
     @ViewBuilder private var media: some View {
@@ -213,7 +256,8 @@ struct PlayerLayerView: UIViewRepresentable {
 private struct ControlBar: View {
     let model: TimelineModel
     let stream: LiveStream?
-    @Binding var showDatePicker: Bool
+    /// Nil hides the calendar button (full screen has none).
+    var showDatePicker: Binding<Bool>?
 
     private var isLiveNow: Bool { model.mode == .live && !model.isLivePaused }
     /// The LIVE pill is red only while live video is actually streaming.
@@ -254,7 +298,9 @@ private struct ControlBar: View {
                 Image(systemName: model.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                     .frame(width: 24)
             }
-            Button { showDatePicker = true } label: { Image(systemName: "calendar") }
+            if let showDatePicker {
+                Button { showDatePicker.wrappedValue = true } label: { Image(systemName: "calendar") }
+            }
 
             Button { model.goLive() } label: {
                 Text("LIVE").font(.caption.bold())
@@ -303,6 +349,7 @@ private struct JumpToDateSheet: View {
                 }
                 .padding(.vertical, 8)
             }
+            .appBackground()
             .navigationTitle("Go to Day")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -415,7 +462,8 @@ private struct DayHeader: View {
                 Text(TimelineFormat.dayLabel(model.centerTime)).font(.headline)
                 Group {
                     if model.eventsDay == day {
-                        Text(model.dayEvents.count == 1 ? "1 event" : "\(model.dayEvents.count) events")
+                        let count = model.dayGroups.count
+                        Text(count == 1 ? "1 event" : "\(count) events")
                     } else {
                         Text(" ")  // Keeps the height steady while loading.
                     }
@@ -423,6 +471,9 @@ private struct DayHeader: View {
                 .font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
+            if showsList, model.eventsDay == day, model.dayLabels.count > 1 {
+                EventTypeFilterMenu(model: model)
+            }
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) { showsList.toggle() }
             } label: {
@@ -447,6 +498,37 @@ private struct DayHeader: View {
     }
 }
 
+/// Picks which event types the day's event list shows.
+private struct EventTypeFilterMenu: View {
+    let model: TimelineModel
+
+    var body: some View {
+        Menu {
+            Button("Show All Types") { model.listHiddenLabels = [] }
+                .disabled(model.listHiddenLabels.isEmpty)
+            Divider()
+            ForEach(model.dayLabels, id: \.self) { label in
+                Toggle(isOn: Binding {
+                    !model.listHiddenLabels.contains(label)
+                } set: { isOn in
+                    if isOn { model.listHiddenLabels.remove(label) } else { model.listHiddenLabels.insert(label) }
+                }) {
+                    Label(label.prettyName, systemImage: LabelIcon.symbol(for: label))
+                }
+            }
+        } label: {
+            Image(systemName: model.listHiddenLabels.isDisjoint(with: model.dayLabels)
+                  ? "line.3.horizontal.decrease.circle"
+                  : "line.3.horizontal.decrease.circle.fill")
+                .font(.title3)
+                .frame(width: 44, height: 36)
+        }
+        .menuActionDismissBehavior(.disabled)
+        .tint(.primary)
+        .accessibilityLabel("Filter Event Types")
+    }
+}
+
 /// The day's events, newest first. Tapping one plays it in the video above.
 private struct DayEventList: View {
     let model: TimelineModel
@@ -465,16 +547,25 @@ private struct DayEventList: View {
                         .containerRelativeFrame(.vertical)
                 }
                 .refreshable { await model.loadEvents(day: model.currentDay) }
+            } else if model.dayGroups.isEmpty {
+                ContentUnavailableView {
+                    Label("No Matching Events", systemImage: "line.3.horizontal.decrease.circle")
+                } description: {
+                    Text("None of the event types you picked were detected on this day.")
+                } actions: {
+                    Button("Show All Types") { model.listHiddenLabels = [] }
+                }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        let playingID = playingEventID
-                        ForEach(model.dayEvents) { event in
+                        let groups = model.dayGroups
+                        let playingID = playingGroupID(in: groups)
+                        ForEach(groups) { group in
                             Button {
-                                tappedID = event.id
-                                model.play(event)
+                                tappedID = group.id
+                                model.play(group.primary)
                             } label: {
-                                DayEventRow(event: event, isPlaying: event.id == playingID)
+                                DayEventRow(group: group, isPlaying: group.id == playingID)
                             }
                             .buttonStyle(.plain)
                             Divider().padding(.leading, 156)
@@ -485,15 +576,15 @@ private struct DayEventList: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.systemBackground))
+        .background(Color.appBackground)
     }
 
-    /// The one event the playhead is in, while watching recordings: the tapped one if
+    /// The one row the playhead is in, while watching recordings: the tapped one if
     /// it's still playing, otherwise the latest one to start.
-    private var playingEventID: String? {
+    private func playingGroupID(in groups: [EventGroup]) -> String? {
         guard model.mode != .live else { return nil }
         let t = model.centerTime
-        let containing = model.dayEvents.filter { t >= $0.startTime - 3 && t <= ($0.endTime ?? model.now) }
+        let containing = groups.filter { $0.contains(t, now: model.now) }
         if let tappedID, containing.contains(where: { $0.id == tappedID }) { return tappedID }
         return containing.max { $0.startTime < $1.startTime }?.id
     }
@@ -501,8 +592,10 @@ private struct DayEventList: View {
 
 private struct DayEventRow: View {
     @Environment(FrigateClient.self) private var client
-    let event: FrigateEvent
+    let group: EventGroup
     let isPlaying: Bool
+
+    private var event: FrigateEvent { group.primary }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -511,12 +604,7 @@ private struct DayEventRow: View {
                 .background(Color.secondary.opacity(0.15))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 3) {
-                Label {
-                    Text(event.label.prettyName).font(.subheadline.weight(.semibold))
-                } icon: {
-                    Image(systemName: LabelIcon.symbol(for: event.label)).font(.caption)
-                }
-                .labelStyle(.titleAndIcon)
+                EventTypeTags(labels: group.labels)
                 Text(event.startDate, format: .dateTime.hour().minute().second())
                     .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                 Text(durationText)
@@ -531,7 +619,7 @@ private struct DayEventRow: View {
     }
 
     private var durationText: String {
-        guard let duration = event.duration else { return "In progress" }
+        guard let duration = group.duration else { return "In progress" }
         let seconds = max(1, Int(duration.rounded()))
         return seconds < 60 ? "\(seconds)s" : "\(seconds / 60)m \(seconds % 60)s"
     }
@@ -586,7 +674,7 @@ private struct TimelineStrip: View {
             .onAppear { model.viewportHeight = geo.size.height }
             .onChange(of: geo.size.height) { _, h in model.viewportHeight = h }
         }
-        .background(Color(.systemBackground))
+        .background(Color.appBackground)
         .clipped()
     }
 
@@ -850,6 +938,174 @@ private struct TimelineStrip: View {
             ctx.stroke(line, with: .color(.red.opacity(0.5)), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             ctx.draw(Text("Now").font(.caption2.bold()).foregroundStyle(.red),
                      at: CGPoint(x: size.width - 20, y: ny - 2), anchor: .bottomTrailing)
+        }
+    }
+}
+
+/// Full screen's control bar, with the scrubber above the controls, away from the
+/// bottom edge where swipes would switch apps.
+private struct FullScreenBar: View {
+    let model: TimelineModel
+    let stream: LiveStream?
+    let showsScrubber: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Read the mode here too: a flag set while full screen is still opening
+            // doesn't always reach it, which left out the scrubber for a recording.
+            if showsScrubber || model.mode != .live {
+                TimeScrubber(model: model)
+                    .frame(height: 36)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+                    .transition(.opacity)
+            }
+            ControlBar(model: model, stream: stream)
+        }
+        .glassCard(cornerRadius: 22, tint: .barTint)
+        .frame(maxWidth: 760)
+    }
+}
+
+/// A sideways timeline for full screen, always showing 5 minutes so it
+/// scrubs finely. The playhead stays in the middle; drag left or right to move, tap
+/// an event to play it.
+private struct TimeScrubber: View {
+    let model: TimelineModel
+    @State private var lastDrag: CGFloat = 0
+    @State private var width: CGFloat = 600
+
+    /// How much time the scrubber's width shows.
+    private static let span: Double = 300
+    private var spp: Double { Self.span / Double(max(width, 1)) }
+
+    private static let labelHeight: CGFloat = 13
+    private static let barHeight: CGFloat = 4
+
+    var body: some View {
+        let center = model.centerTime
+        let ranges = model.ranges
+        let checked = Array(model.checkedSpans.values)
+        let now = model.now
+        let events = model.loadedEvents
+        let motion = model.shownMotion
+
+        GeometryReader { geo in
+            let spp = Self.span / Double(max(geo.size.width, 1))
+            Canvas { ctx, size in
+                draw(in: &ctx, size: size, center: center, spp: spp, ranges: ranges,
+                     checked: checked, motion: motion, events: events, now: now)
+            }
+            .overlay { playhead }
+            .contentShape(Rectangle())
+            .onTapGesture { point in
+                if let event = event(at: point, in: events, width: geo.size.width, center: center, spp: spp) {
+                    model.play(event)
+                }
+            }
+            .gesture(drag)
+            .onAppear { width = geo.size.width }
+            .onChange(of: geo.size.width) { _, w in width = w }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement()
+        .accessibilityLabel("Timeline")
+        .accessibilityValue(Text(Date(timeIntervalSince1970: center), format: .dateTime.hour().minute().second()))
+        .accessibilityAdjustableAction { direction in
+            model.skip(by: direction == .increment ? 60 : -60)
+        }
+    }
+
+    private var playhead: some View {
+        Rectangle().fill(.white)
+            .frame(width: 2)
+            .padding(.top, Self.labelHeight)
+            .shadow(color: .black.opacity(0.5), radius: 1)
+            .allowsHitTesting(false)
+    }
+
+    /// Later is to the right, so dragging right goes back in time.
+    private var drag: some Gesture {
+        DragGesture(minimumDistance: 1)
+            .onChanged { value in
+                let dx = value.translation.width - lastDrag
+                lastDrag = value.translation.width
+                model.scrub(bySeconds: -Double(dx) * spp)
+            }
+            .onEnded { value in
+                lastDrag = 0
+                model.endScrub(velocity: -value.velocity.width, scale: spp)
+            }
+    }
+
+    private func event(at point: CGPoint, in events: [FrigateEvent], width: CGFloat,
+                       center: Double, spp: Double) -> FrigateEvent? {
+        let t = center + Double(point.x - width / 2) * spp
+        let slack = 10 * spp
+        return events.first { t >= $0.startTime - slack && t <= ($0.endTime ?? model.now) + slack }
+    }
+
+    private func draw(in ctx: inout GraphicsContext, size: CGSize, center: Double, spp: Double,
+                      ranges: [RecordingRange], checked: [ClosedRange<Double>], motion: [RecordingRange],
+                      events: [FrigateEvent], now: Double) {
+        let mid = size.width / 2
+        func x(_ t: Double) -> CGFloat { mid + CGFloat((t - center) / spp) }
+        let tLeft = center - Double(mid) * spp
+        let tRight = min(center + Double(mid) * spp, now)
+        let top = Self.labelHeight
+        let trackHeight = size.height - top
+
+        // Footage up to "now".
+        let trackRight = min(size.width, x(now))
+        ctx.fill(Path(roundedRect: CGRect(x: 0, y: top, width: trackRight, height: trackHeight), cornerRadius: 6),
+                 with: .color(.white.opacity(0.14)))
+
+        // Gaps (gray) and motion (yellow) along the top of the track.
+        let rowY = top + 3
+        for gap in TimelineStrip.gaps(checked: checked, ranges: ranges) where gap.upperBound > tLeft && gap.lowerBound < tRight {
+            let x1 = x(max(gap.lowerBound, tLeft)), x2 = x(min(gap.upperBound, tRight))
+            guard x2 - x1 >= 1 else { continue }
+            ctx.fill(Path(roundedRect: CGRect(x: x1, y: rowY, width: x2 - x1, height: Self.barHeight), cornerRadius: 2),
+                     with: .color(Color(.systemGray)))
+        }
+        for m in motion where m.end > tLeft && m.start < tRight {
+            let x1 = x(max(m.start, tLeft)), x2 = x(min(m.end, tRight))
+            ctx.fill(Path(roundedRect: CGRect(x: x1, y: rowY, width: max(Self.barHeight, x2 - x1), height: Self.barHeight),
+                          cornerRadius: 2), with: .color(TimelineStrip.motionColor))
+        }
+
+        // Events below, in up to two rows so overlapping ones stay visible.
+        var rowEnds: [CGFloat] = [-.infinity, -.infinity]
+        for e in events.sorted(by: { $0.startTime < $1.startTime }) {
+            let end = e.endTime ?? now
+            guard end > tLeft, e.startTime < tRight else { continue }
+            let x1 = x(max(e.startTime, tLeft)), x2 = x(min(end, tRight))
+            let row = rowEnds.firstIndex { $0 + 2 <= x1 } ?? rowEnds.count - 1
+            rowEnds[row] = max(rowEnds[row], x2)
+            let y = rowY + Self.barHeight + 3 + CGFloat(row) * (Self.barHeight + 2)
+            ctx.fill(Path(roundedRect: CGRect(x: x1, y: y, width: max(Self.barHeight, x2 - x1), height: Self.barHeight),
+                          cornerRadius: 2), with: .color(TimelineStrip.color(for: e.label)))
+        }
+
+        // Time labels above the track, aligned to local time.
+        let steps: [Double] = [30, 60, 120]
+        let step = steps.first { $0 / spp >= 80 } ?? 120
+        let tz = Double(TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: center)))
+        var t = (floor((tLeft + tz) / step) * step) - tz
+        while t <= tRight + step {
+            let tx = x(t)
+            let isMidnight = Int((t + tz).rounded()) % 86400 == 0
+            var tick = Path()
+            tick.move(to: CGPoint(x: tx, y: top))
+            tick.addLine(to: CGPoint(x: tx, y: top + (isMidnight ? trackHeight : 4)))
+            ctx.stroke(tick, with: .color(.white.opacity(isMidnight ? 0.6 : 0.4)), lineWidth: isMidnight ? 1 : 0.5)
+            if t <= now {
+                let label = isMidnight ? TimelineFormat.shortDay(t) : TimelineFormat.tickLabel(t, step: step)
+                ctx.draw(Text(label).font(.system(size: 10, weight: isMidnight ? .bold : .regular))
+                            .foregroundStyle(.white.opacity(isMidnight ? 1 : 0.7)),
+                         at: CGPoint(x: tx, y: 0), anchor: .top)
+            }
+            t += step
         }
     }
 }

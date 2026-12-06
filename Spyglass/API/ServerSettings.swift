@@ -6,6 +6,8 @@ import Security
 @Observable
 final class ServerSettings {
     var serverURL: String { didSet { defaults.set(serverURL, forKey: Keys.url) } }
+    /// The last server signed in to, kept after logging off to fill in the address again.
+    var lastServerURL: String { didSet { defaults.set(lastServerURL, forKey: Keys.lastURL) } }
     var username: String { didSet { defaults.set(username, forKey: Keys.user) } }
     var password: String { didSet { Keychain.set(password, for: Keys.password) } }
     var allowSelfSignedCertificates: Bool { didSet { defaults.set(allowSelfSignedCertificates, forKey: Keys.selfSigned) } }
@@ -21,6 +23,7 @@ final class ServerSettings {
 
     private enum Keys {
         static let url = "serverURL"
+        static let lastURL = "lastServerURL"
         static let user = "username"
         static let password = "frigate.password"
         static let selfSigned = "allowSelfSigned"
@@ -43,6 +46,7 @@ final class ServerSettings {
 
     init() {
         serverURL = defaults.string(forKey: Keys.url) ?? ""
+        lastServerURL = defaults.string(forKey: Keys.lastURL) ?? ""
         username = defaults.string(forKey: Keys.user) ?? ""
         password = Keychain.get(Keys.password) ?? ""
         allowSelfSignedCertificates = defaults.bool(forKey: Keys.selfSigned)

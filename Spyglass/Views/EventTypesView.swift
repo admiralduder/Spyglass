@@ -44,6 +44,7 @@ struct EventTypesView: View {
                     .disabled(client.settings.hiddenEventLabels.isEmpty)
             }
         }
+        .appBackground(grouped: true)
         .navigationTitle("Event Types")
         .navigationBarTitleDisplayMode(.inline)
         .task {

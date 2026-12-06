@@ -37,6 +37,7 @@ struct CameraOrderView: View {
             }
         }
         .environment(\.editMode, .constant(.active))
+        .appBackground(grouped: true)
         .navigationTitle("Camera Order")
         .navigationBarTitleDisplayMode(.inline)
         .task {

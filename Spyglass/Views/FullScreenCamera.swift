@@ -1,16 +1,30 @@
 import SwiftUI
 
-/// Black full-screen viewer for a camera. It stays in whatever orientation the phone
-/// is in; turn the phone to watch in landscape.
+/// Black full-screen viewer for a camera. The rest of the app stays in portrait;
+/// this turns with the phone.
 /// Tap the picture to show or hide the controls; pinch to zoom.
 struct FullScreenCamera<Content: View, Controls: View>: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @ViewBuilder var content: () -> Content
     @ViewBuilder var controls: () -> Controls
 
     @State private var showsControls = true
     /// Zoomed video fills the whole screen, not just the video's own area.
     @State private var zoom = ZoomModel()
+
+    private var isLandscape: Bool { verticalSizeClass == .compact }
+
+    private var closeButton: some View {
+        Button { dismiss() } label: {
+            Image(systemName: "xmark")
+                .font(.body.weight(.semibold))
+                .frame(width: 40, height: 40)
+                .background(.black.opacity(0.55), in: Circle())
+                .foregroundStyle(.white)
+        }
+        .accessibilityLabel("Close")
+    }
 
     var body: some View {
         ZStack {
@@ -25,20 +39,17 @@ struct FullScreenCamera<Content: View, Controls: View>: View {
             if showsControls {
                 VStack(spacing: 0) {
                     HStack {
-                        Button { dismiss() } label: {
-                            Image(systemName: "xmark")
-                                .font(.body.weight(.semibold))
-                                .frame(width: 40, height: 40)
-                                .background(.black.opacity(0.55), in: Circle())
-                                .foregroundStyle(.white)
-                        }
-                        .accessibilityLabel("Close")
+                        closeButton
                         Spacer()
                     }
                     Spacer()
                     controls()
                 }
-                .padding()
+                .padding([.horizontal, .top])
+                // In landscape the controls sit close to the bottom edge, below the
+                // home indicator's space, so they cover less of the video.
+                .padding(.bottom, isLandscape ? 8 : 16)
+                .ignoresSafeArea(.container, edges: isLandscape ? .bottom : [])
                 .transition(.opacity)
             }
         }
@@ -46,6 +57,8 @@ struct FullScreenCamera<Content: View, Controls: View>: View {
         .environment(\.colorScheme, .dark)
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
+        .onAppear { Orientation.allowRotation(true) }
+        .onDisappear { Orientation.allowRotation(false) }
     }
 }
 

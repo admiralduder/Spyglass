@@ -1,7 +1,8 @@
 import SwiftUI
 
 @main
-struct FrigateViewerApp: App {
+struct SpyglassApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var client = FrigateClient(settings: ServerSettings())
 
     private var colorScheme: ColorScheme? {
@@ -23,6 +24,8 @@ struct FrigateViewerApp: App {
 
 struct RootView: View {
     @Environment(FrigateClient.self) private var client
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var tab = 0
 
     var body: some View {
@@ -58,6 +61,10 @@ struct RootView: View {
                 try? await client.refreshCameraStatus()
                 try? await Task.sleep(for: .seconds(10))
             }
+        }
+        // Folding or unfolding the iPhone Duo changes whether the app may turn.
+        .onChange(of: horizontalSizeClass == .regular && verticalSizeClass == .regular) {
+            Orientation.screenSizeChanged()
         }
         .onChange(of: client.hasEvents) { _, has in
             if has != true && tab == 1 { tab = 0 }

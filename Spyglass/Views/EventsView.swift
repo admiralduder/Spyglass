@@ -3,7 +3,8 @@ import SwiftUI
 struct EventsView: View {
     @Environment(FrigateClient.self) private var client
     @State private var camera: String?
-    @State private var label: String?
+    /// Event types to show; empty shows every type.
+    @State private var selectedLabels: Set<String> = []
     @State private var labels: [String] = []
 
     var body: some View {
@@ -11,13 +12,19 @@ struct EventsView: View {
             Group {
                 if client.settings.isConfigured {
                     // A new list (and feed) whenever the filters or server change.
-                    AllEventsList(camera: camera, label: label)
-                        .id("\(camera ?? "*")|\(label ?? "*")|\(client.settings.serverURL)")
+                    AllEventsList(camera: camera, label: labelFilter)
+                        .id("\(camera ?? "*")|\(labelFilter ?? "*")|\(client.settings.serverURL)")
+                        .safeAreaInset(edge: .top, spacing: 0) {
+                            if labels.count > 1 {
+                                EventTypeChips(labels: labels, selection: $selectedLabels)
+                            }
+                        }
                 } else {
                     ContentUnavailableView("No Server", systemImage: "server.rack",
                                            description: Text("Add your Frigate server in Settings."))
                 }
             }
+            .appBackground()
             .navigationTitle("Events")
             .navigationDestination(for: FrigateEvent.self) { EventDetailView(event: $0) }
             .toolbar {
@@ -26,9 +33,15 @@ struct EventsView: View {
             .task(id: client.settings.serverURL) {
                 guard client.settings.isConfigured else { return }
                 if client.config == nil { _ = try? await client.loadConfig() }
-                labels = (try? await client.labels()) ?? []
+                let found = (try? await client.labels()) ?? []
+                labels = found.filter { $0 != TimelineModel.motionLabel }.sorted()
             }
         }
+    }
+
+    /// The chosen types for the server, comma separated; nil for every type.
+    private var labelFilter: String? {
+        selectedLabels.isEmpty ? nil : selectedLabels.sorted().joined(separator: ",")
     }
 
     private var filterMenu: some View {
@@ -39,16 +52,61 @@ struct EventsView: View {
                     Text($0.prettyName).tag(String?.some($0))
                 }
             }
-            Picker("Object", selection: $label) {
-                Text("All Objects").tag(String?.none)
-                ForEach(labels, id: \.self) {
-                    Text($0.prettyName).tag(String?.some($0))
-                }
-            }
         } label: {
-            Image(systemName: camera == nil && label == nil
+            Image(systemName: camera == nil
                   ? "line.3.horizontal.decrease.circle"
                   : "line.3.horizontal.decrease.circle.fill")
+        }
+    }
+}
+
+/// A row of event type chips above the Events tab's list. Tap types to show
+/// only those; tap All to show every type again.
+private struct EventTypeChips: View {
+    let labels: [String]
+    @Binding var selection: Set<String>
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                chip(isOn: selection.isEmpty) { selection = [] } label: {
+                    Text("All")
+                }
+                ForEach(labels, id: \.self) { label in
+                    chip(isOn: selection.contains(label)) {
+                        if selection.contains(label) { selection.remove(label) } else { selection.insert(label) }
+                    } label: {
+                        Label(label.prettyName, systemImage: LabelIcon.symbol(for: label))
+                    }
+                }
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+        }
+        // A view background, so it doesn't reach up under the title.
+        .background { Color.appBackground }
+    }
+
+    private func chip(isOn: Bool, action: @escaping () -> Void,
+                      @ViewBuilder label: () -> some View) -> some View {
+        Button(action: action) {
+            label()
+                .font(.subheadline.weight(.semibold))
+                .labelStyle(ChipLabelStyle())
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .foregroundStyle(isOn ? Color(.systemBackground) : Color.primary)
+                .background(isOn ? Color.primary : Color.secondary.opacity(0.18), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+private struct ChipLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon.font(.caption)
+            configuration.title
         }
     }
 }
@@ -80,7 +138,11 @@ final class EventFeed {
     /// Loads older pages as you scroll to the end.
     let pages: Bool
 
-    private(set) var events: [FrigateEvent] = []
+    private(set) var events: [FrigateEvent] = [] {
+        didSet { groups = EventGroup.group(events) }
+    }
+    /// Overlapping events merged, one per row.
+    private(set) var groups: [EventGroup] = []
     private(set) var loaded = false
     private(set) var error: String?
     @ObservationIgnored private var canLoadMore = true
@@ -123,21 +185,26 @@ struct EventList: View {
     @Environment(FrigateClient.self) private var client
     let feed: EventFeed
 
+    /// One column on a phone; more side by side when there's room, like the iPhone Duo open.
+    private let columns = [GridItem(.adaptive(minimum: 340), spacing: 10)]
+
     var body: some View {
-        LazyVStack(spacing: 10) {
-            if let error = feed.error, feed.events.isEmpty {
+        VStack(spacing: 10) {
+            if let error = feed.error, feed.groups.isEmpty {
                 Text(error).foregroundStyle(.secondary).padding()
                 Button("Try Again") { Task { await feed.reload(using: client) } }
-            } else if feed.loaded && feed.events.isEmpty {
+            } else if feed.loaded && feed.groups.isEmpty {
                 Text("No events").foregroundStyle(.secondary).padding()
             }
-            ForEach(feed.events) { event in
-                NavigationLink(value: event) {
-                    EventRow(event: event, showCamera: feed.camera == nil)
-                }
-                .buttonStyle(.plain)
-                .onAppear {
-                    if event.id == feed.events.last?.id { Task { await feed.loadMore(using: client) } }
+            LazyVGrid(columns: columns, spacing: 10) {
+                ForEach(feed.groups) { group in
+                    NavigationLink(value: group.primary) {
+                        EventRow(group: group, showCamera: feed.camera == nil)
+                    }
+                    .buttonStyle(.plain)
+                    .onAppear {
+                        if group.id == feed.groups.last?.id { Task { await feed.loadMore(using: client) } }
+                    }
                 }
             }
             if !feed.loaded { ProgressView().padding() }
@@ -148,8 +215,10 @@ struct EventList: View {
 
 struct EventRow: View {
     @Environment(FrigateClient.self) private var client
-    let event: FrigateEvent
+    let group: EventGroup
     var showCamera = true
+
+    private var event: FrigateEvent { group.primary }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -160,13 +229,12 @@ struct EventRow: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
-                    Image(systemName: LabelIcon.symbol(for: event.label)).font(.caption)
-                    Text(event.label.prettyName).font(.subheadline.weight(.semibold))
-                    if let score = event.score {
+                    EventTypeTags(labels: group.labels)
+                    if let score = group.score {
                         Text(score, format: .percent.precision(.fractionLength(0)))
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    if event.isInProgress {
+                    if group.isInProgress {
                         Text("LIVE").font(.caption2.bold())
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(.red, in: Capsule()).foregroundStyle(.white)
@@ -177,8 +245,8 @@ struct EventRow: View {
                 }
                 Text(event.startDate, format: .dateTime.month(.abbreviated).day().hour().minute())
                     .font(.caption).foregroundStyle(.secondary)
-                if !event.zones.isEmpty {
-                    Text(event.zones.map(\.prettyName).joined(separator: ", "))
+                if !group.zones.isEmpty {
+                    Text(group.zones.map(\.prettyName).joined(separator: ", "))
                         .font(.caption2).foregroundStyle(.tint)
                 }
             }
@@ -188,6 +256,30 @@ struct EventRow: View {
         .padding(8)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
         .contentShape(Rectangle())
+    }
+}
+
+/// One tag per event type: its icon and name in a small capsule.
+struct EventTypeTags: View {
+    let labels: [String]
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(labels, id: \.self) { label in
+                tag(label)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Color.secondary.opacity(0.18), in: Capsule())
+            }
+        }
+    }
+
+    private func tag(_ label: String) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: LabelIcon.symbol(for: label)).font(.caption)
+            Text(label.prettyName).font(.subheadline.weight(.semibold))
+        }
+        .lineLimit(1)
+        .fixedSize()
     }
 }
 

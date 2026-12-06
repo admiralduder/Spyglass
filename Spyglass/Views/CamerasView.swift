@@ -4,7 +4,7 @@ struct CamerasView: View {
     @Environment(FrigateClient.self) private var client
     @State private var error: String?
 
-    private let columns = [GridItem(.adaptive(minimum: 300), spacing: 12)]
+    private let columns = [GridItem(.adaptive(minimum: 260), spacing: 12)]
 
     var body: some View {
         NavigationStack {
@@ -20,7 +20,7 @@ struct CamerasView: View {
                             LazyVGrid(columns: columns, spacing: 12) {
                                 ForEach(client.cameraNames, id: \.self) { name in
                                     NavigationLink(value: name) {
-                                        CameraTile(name: name, aspectRatio: config.aspectRatio(for: name))
+                                        CameraTile(name: name)
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -40,6 +40,7 @@ struct CamerasView: View {
                     ProgressView("Connecting…")
                 }
             }
+            .appBackground()
             .navigationTitle("Cameras")
             .navigationDestination(for: String.self) { name in
                 let ratio = client.config?.aspectRatio(for: name) ?? 16 / 9
@@ -71,14 +72,13 @@ struct CamerasView: View {
 private struct CameraTile: View {
     @Environment(FrigateClient.self) private var client
     let name: String
-    let aspectRatio: CGFloat
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            // The tile's size comes from the camera's shape alone, never from the picture,
-            // so tiles don't change height while pictures load (which made the list jump).
+            // Every tile is 16:9, whatever the camera's shape; the picture is cropped to
+            // fill it. A fixed size also keeps the list from jumping while pictures load.
             Color.black
-                .aspectRatio(aspectRatio, contentMode: .fit)
+                .aspectRatio(16 / 9, contentMode: .fit)
                 .frame(maxWidth: .infinity)
                 .overlay {
                     RemoteImage(makeURL: { try client.latestFrameURL(camera: name, height: 360) },
@@ -124,7 +124,8 @@ struct LiveBadge: View {
 }
 
 /// Camera screen for cameras that don't record: live video on top with the same
-/// controls bar as recorded cameras, then recent events (if any).
+/// controls bar as recorded cameras, then recent events (if any). On a wide screen
+/// the events sit beside the video instead.
 struct LiveCameraView: View {
     @Environment(FrigateClient.self) private var client
     let name: String
@@ -133,19 +134,22 @@ struct LiveCameraView: View {
     @State private var hasEvents = false
     @State private var showFullScreen = false
     @State private var feed: EventFeed?
+    @State private var zoom = ZoomModel()
 
     var body: some View {
-        VStack(spacing: 0) {
+        // Recent events sit beside the video on a wide screen, like the iPhone Duo open.
+        VideoLayout(showsRest: hasEvents) {
             if let stream {
                 video(stream)
                     .overlay(alignment: .bottomTrailing) {
                         FullScreenButton { showFullScreen = true }.padding(10)
                     }
                 LiveControlBar(stream: stream, isOffline: client.isOffline(name))
-                    .glassCard(cornerRadius: 22, tint: Color(.systemGray3).opacity(0.35))
+                    .glassCard(cornerRadius: 22, tint: .barTint)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
             }
+        } rest: {
             ScrollView {
                 // Only shown when this camera has events (detection may be turned off).
                 if hasEvents, let feed {
@@ -161,6 +165,7 @@ struct LiveCameraView: View {
                 await feed?.reload(using: client)
             }
         }
+        .appBackground()
         .navigationTitle(name.prettyName)
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -177,23 +182,39 @@ struct LiveCameraView: View {
         .onChange(of: client.isOffline(name)) { _, offline in
             if !offline, stream?.state == .failed { stream?.retry() }
         }
+        .keepsScreenOn(stream?.state == .playing)
+        .fullScreenOnLandscape($showFullScreen, isEnabled: stream != nil)
         .fullScreenCover(isPresented: $showFullScreen) {
             if let stream {
                 FullScreenCamera {
-                    video(stream)
+                    video(stream, fullScreen: true)
                 } controls: {
                     LiveControlBar(stream: stream, isOffline: client.isOffline(name))
-                        .glassCard(cornerRadius: 22)
+                        .glassCard(cornerRadius: 22, tint: .barTint)
                         .frame(maxWidth: 560)
                 }
             }
         }
     }
 
-    private func video(_ stream: LiveStream) -> some View {
-        LiveVideoView(stream: stream)
-            .pinchToZoom()
-            .aspectRatio(aspectRatio, contentMode: .fit)
-            .frame(maxWidth: .infinity)
+    /// On the camera screen the video is 16:9, cropped to fill; drag it to see the
+    /// cropped parts. Full screen shows the whole picture in the camera's own shape.
+    @ViewBuilder private func video(_ stream: LiveStream, fullScreen: Bool = false) -> some View {
+        if fullScreen {
+            LiveVideoView(stream: stream)
+                .pinchToZoom()
+                .aspectRatio(aspectRatio, contentMode: .fit)
+                .frame(maxWidth: .infinity)
+        } else {
+            Color.black
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .overlay {
+                    LiveVideoView(stream: stream)
+                        .aspectRatio(aspectRatio, contentMode: .fill)
+                        .pinchToZoom()
+                }
+                .zoomViewport(zoom)
+                .frame(maxWidth: .infinity)
+        }
     }
 }

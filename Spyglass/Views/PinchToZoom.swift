@@ -6,7 +6,8 @@ extension View {
     /// While zoomed, drag with one finger to pan, and double-tap to zoom in 2× or back out.
     ///
     /// On its own, the view zooms inside its own frame. Inside a `zoomViewport`
-    /// (full screen), it zooms out to fill that whole area instead.
+    /// (full screen, or a cropped picture), it zooms to fill that area instead, and a
+    /// picture bigger than the area can be dragged to show the cropped parts.
     func pinchToZoom() -> some View { modifier(PinchToZoom()) }
 
     /// Makes this area the place zoomed content can fill, and handles the zoom gestures
@@ -29,6 +30,11 @@ final class ZoomModel {
     @ObservationIgnored private var lastDrag: CGSize?
 
     var isZoomed: Bool { scale > 1.01 }
+    /// Whether some of the picture is outside the viewport, so one finger can drag it
+    /// into view: when zoomed in, or when it's cropped to fit the viewport's shape.
+    var canPan: Bool {
+        content.width * scale > viewport.width + 0.5 || content.height * scale > viewport.height + 0.5
+    }
     private var isPinching: Bool { pinchStart != nil }
 
     func reset() {
@@ -50,7 +56,9 @@ final class ZoomModel {
     fileprivate func pinchEnded() {
         pinchStart = nil
         withAnimation(.snappy(duration: 0.25)) {
-            if scale < 1.05 { reset() } else { offset = clamped(offset) }
+            // Back at 1×, keep where a cropped picture was dragged to.
+            if scale < 1.05 { scale = 1 }
+            offset = clamped(offset)
         }
     }
 
@@ -59,7 +67,7 @@ final class ZoomModel {
         // at the end of a pinch doesn't make the picture jump.
         let last = lastDrag ?? translation
         lastDrag = translation
-        guard isZoomed, !isPinching else { return }
+        guard canPan, !isPinching else { return }
         offset = clamped(CGSize(width: offset.width + translation.width - last.width,
                                 height: offset.height + translation.height - last.height))
     }
@@ -124,12 +132,13 @@ private struct ZoomViewport: ViewModifier {
             .clipped()
             .onGeometryChange(for: CGSize.self) { $0.size } action: { zoom.viewport = $0 }
             .modifier(PinchGesture(changed: zoom.pinchChanged, ended: zoom.pinchEnded))
-            // One-finger panning only while zoomed, so it doesn't block swipe-back otherwise.
+            // One-finger panning only when there's more picture to see, so it doesn't
+            // block swipe-back otherwise.
             .simultaneousGesture(
                 DragGesture(minimumDistance: 1)
                     .onChanged { zoom.dragChanged($0.translation) }
                     .onEnded { _ in zoom.dragEnded() },
-                including: zoom.isZoomed ? .all : .subviews)
+                including: zoom.canPan ? .all : .subviews)
             .onTapGesture(count: 2) { zoom.doubleTapped(at: $0) }
     }
 }

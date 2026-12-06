@@ -39,3 +39,26 @@ private struct GlassCardModifier: ViewModifier {
         }
     }
 }
+
+extension Color {
+    /// Tint for the controls bars, so they look frosted gray even over black.
+    static let barTint = Color(.systemGray3).opacity(0.35)
+
+    /// The app's background: white in light mode, and a very dark gray rather than
+    /// black in dark mode, so glass controls have something to show through.
+    static let appBackground = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 0.075, alpha: 1) : .systemBackground
+    })
+    /// The same for grouped lists, which are light gray in light mode.
+    static let appGroupedBackground = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 0.075, alpha: 1) : .systemGroupedBackground
+    })
+}
+
+extension View {
+    /// Puts the app's background behind a screen. `grouped` is for lists and forms.
+    func appBackground(grouped: Bool = false) -> some View {
+        self.scrollContentBackground(grouped ? .hidden : .automatic)
+            .background(grouped ? Color.appGroupedBackground : Color.appBackground)
+    }
+}

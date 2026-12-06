@@ -8,6 +8,8 @@ final class ClipPlayback {
     private(set) var time: Double = 0
     private(set) var duration: Double = 0
     private(set) var isPlaying = false
+    /// Clips start muted; tap the speaker to hear them.
+    private(set) var isMuted = true
     /// While dragging the slider, the slider owns the time.
     var isSeeking = false
 
@@ -16,6 +18,7 @@ final class ClipPlayback {
 
     init(url: URL) {
         player = AVPlayer(url: url)
+        player.isMuted = true
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main
         ) { [weak self] time in
@@ -52,9 +55,14 @@ final class ClipPlayback {
     }
 
     func pause() { player.pause() }
+
+    func toggleMute() {
+        isMuted.toggle()
+        player.isMuted = isMuted
+    }
 }
 
-/// Play/pause, elapsed time, a slider to scrub, and the length of the clip.
+/// Play/pause, elapsed time, a slider to scrub, the length of the clip, and mute.
 struct ClipControls: View {
     let playback: ClipPlayback
 
@@ -80,6 +88,14 @@ struct ClipControls: View {
             Text(Self.format(playback.duration))
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
+
+            Button { playback.toggleMute() } label: {
+                Image(systemName: playback.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.title3)
+                    .frame(width: 32, height: 32)
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .accessibilityLabel(playback.isMuted ? "Unmute" : "Mute")
         }
         .tint(.primary)
         .padding(.horizontal, 14)

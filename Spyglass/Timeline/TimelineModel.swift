@@ -167,8 +167,16 @@ final class TimelineModel {
         setCenter(centerTime + points * secondsPerPoint)
     }
 
+    /// Moves the playhead by `seconds` (positive = later), for a scrubber with its own scale.
+    func scrub(bySeconds seconds: Double) {
+        momentumTask?.cancel()
+        beginScrubbing()
+        setCenter(centerTime + seconds)
+    }
+
     /// Called when the finger lifts. `velocity` is in points/second (positive = later).
-    func endScrub(velocity: Double) {
+    /// `scale` is the scrubber's seconds per point, if it isn't the timeline's.
+    func endScrub(velocity: Double, scale: Double? = nil) {
         momentumTask?.cancel()
         guard abs(velocity) > 200 else { finishScrub(); return }
         momentumTask = Task { [weak self] in
@@ -176,7 +184,7 @@ final class TimelineModel {
             while abs(v) > 30, !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(16))
                 guard let self, !Task.isCancelled else { return }
-                self.setCenter(self.centerTime + v * 0.016 * self.secondsPerPoint)
+                self.setCenter(self.centerTime + v * 0.016 * (scale ?? self.secondsPerPoint))
                 v *= 0.93
                 if self.centerTime >= self.now || self.centerTime <= self.earliestTime { break }
             }
@@ -343,6 +351,16 @@ final class TimelineModel {
     /// Events for the day under the playhead. The event list shows all of them;
     /// the Event Types setting only filters the timeline.
     var dayEvents: [FrigateEvent] { eventsByDay[currentDay] ?? [] }
+    /// Event types left out of the day's event list by its filter menu.
+    var listHiddenLabels: Set<String> = []
+    /// The event types seen on the day, for the list's filter menu.
+    var dayLabels: [String] { Set(dayEvents.map(\.label)).sorted() }
+    /// The day's events of the types the list's filter shows, with overlapping
+    /// ones merged, newest first.
+    var dayGroups: [EventGroup] {
+        let hidden = listHiddenLabels
+        return EventGroup.group(hidden.isEmpty ? dayEvents : dayEvents.filter { !hidden.contains($0.label) })
+    }
     /// The day under the playhead, once its events have loaded.
     var eventsDay: Date? { eventsByDay[currentDay] != nil ? currentDay : nil }
     /// Every loaded event of the types turned on in Settings, for drawing on the timeline.

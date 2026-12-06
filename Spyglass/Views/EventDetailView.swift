@@ -43,6 +43,7 @@ struct EventDetailView: View {
             }
             .padding()
         }
+        .appBackground()
         .navigationTitle(event.label.prettyName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -52,16 +53,23 @@ struct EventDetailView: View {
                 }
             }
         }
+        .keepsScreenOn(playback?.isPlaying == true)
+        .fullScreenOnLandscape($showFullScreen, isEnabled: playback != nil)
         .fullScreenCover(isPresented: $showFullScreen) {
             if let playback {
                 FullScreenCamera {
                     PlayerLayerView(player: playback.player).pinchToZoom()
                 } controls: {
                     ClipControls(playback: playback)
-                        .glassCard(cornerRadius: 22)
+                        .glassCard(cornerRadius: 22, tint: .barTint)
                         .frame(maxWidth: 560)
                 }
             }
+        }
+        // Start playing the clip as soon as the event opens.
+        .task {
+            guard event.hasClip, playback == nil, !loadingClip else { return }
+            await loadClip()
         }
         .onDisappear {
             // Full screen covers this view; only stop when actually leaving.
