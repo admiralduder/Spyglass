@@ -24,6 +24,8 @@ struct VideoLayout<Video: View, Rest: View>: View {
             layout {
                 VStack(spacing: 0) { video }
                     .frame(maxWidth: .infinity, maxHeight: isWide ? .infinity : nil, alignment: .top)
+                    // Stacked, the video takes the height its width needs before the rest.
+                    .layoutPriority(isWide ? 0 : 1)
                 if isWide { Divider() }
                 VStack(spacing: 0) { rest }
                     .frame(width: isWide ? min(max(300, size.width * 0.36), size.width - minVideoWidth) : nil)
@@ -31,5 +33,6 @@ struct VideoLayout<Video: View, Rest: View>: View {
             }
             .frame(width: size.width, height: size.height)
         }
+        .foldedFullWidth()
     }
 }

@@ -31,23 +31,28 @@ struct RootView: View {
     var body: some View {
         TabView(selection: $tab) {
             CamerasView()
-                .tabItem { Label("Cameras", systemImage: "video") }
+                .tabItem { Image(systemName: "video").accessibilityLabel("Cameras") }
                 .tag(0)
             // Only offered when the server actually has events (detection may be turned off).
             if client.hasEvents == true {
                 EventsView()
-                    .tabItem { Label("Events", systemImage: "bell.badge") }
+                    .tabItem { Image(systemName: "bell.badge").accessibilityLabel("Events") }
                     .tag(1)
             }
             SettingsView()
-                .tabItem { Label("Settings", systemImage: "gear") }
+                .tabItem { Image(systemName: "gear").accessibilityLabel("Settings") }
                 .tag(2)
         }
         // Accent is black in light mode, white in dark mode, everywhere in the app.
         .tint(.primary)
+        .statusBarHidden(StatusBar.shared.isHidden)
         .onAppear {
             // Tapping outside a text field closes the keyboard, everywhere in the app.
-            DispatchQueue.main.async { KeyboardDismisser.shared.install() }
+            DispatchQueue.main.async {
+                KeyboardDismisser.shared.install()
+                // Folded, the tab bar goes along the bottom instead of down the side.
+                VerticalBar.install()
+            }
             if !client.settings.isConfigured { tab = 2 }
         }
         .task(id: client.settings.serverURL) {
@@ -65,6 +70,7 @@ struct RootView: View {
         // Folding or unfolding the iPhone Duo changes whether the app may turn.
         .onChange(of: horizontalSizeClass == .regular && verticalSizeClass == .regular) {
             Orientation.screenSizeChanged()
+            VerticalBar.update()
         }
         .onChange(of: client.hasEvents) { _, has in
             if has != true && tab == 1 { tab = 0 }
