@@ -191,9 +191,10 @@ final class FrigateClient {
 
     /// The local days that have at least one event for a camera.
     func eventDays(camera: String) async throws -> [Date] {
-        struct DaySummary: Decodable { let day: String }
+        struct DaySummary: Decodable { let camera: String; let day: String }
+        // Frigate ignores a camera filter here and returns every camera's days, so
+        // the rows are filtered below.
         let data = try await data(from: url("api/events/summary", query: [
-            URLQueryItem(name: "cameras", value: camera),
             // Group events into days in the phone's time zone.
             URLQueryItem(name: "timezone", value: TimeZone.current.identifier),
         ]))
@@ -202,7 +203,7 @@ final class FrigateClient {
         fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.dateFormat = "yyyy-MM-dd"
         let days = try JSONDecoder().decode([DaySummary].self, from: data)
-        return Set(days.map(\.day)).compactMap { fmt.date(from: $0) }.sorted(by: >)
+        return Set(days.filter { $0.camera == camera }.map(\.day)).compactMap { fmt.date(from: $0) }.sorted(by: >)
     }
 
     /// Checks whether the server (or one camera) has any events.
