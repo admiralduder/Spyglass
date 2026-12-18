@@ -45,7 +45,6 @@ struct RootView: View {
         }
         // Accent is black in light mode, white in dark mode, everywhere in the app.
         .tint(.primary)
-        .statusBarHidden(StatusBar.shared.isHidden)
         .onAppear {
             // Tapping outside a text field closes the keyboard, everywhere in the app.
             DispatchQueue.main.async {

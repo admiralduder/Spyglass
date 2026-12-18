@@ -33,6 +33,5 @@ struct VideoLayout<Video: View, Rest: View>: View {
             }
             .frame(width: size.width, height: size.height)
         }
-        .foldedFullWidth()
     }
 }
